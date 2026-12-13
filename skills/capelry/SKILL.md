@@ -1,6 +1,6 @@
 ---
 name: capelry
-description: Find, inspect, compare, validate, and install AI-agent capabilities from Capelry. Use when users ask to discover skills for a task, resolve a Capelry slug or ARD URN, install a capability or catalog, bootstrap or update Capelry, select a coding-harness target, sync a local Capelry checkout, validate an Agent Skills package, or prepare a capability archive for publishing.
+description: Find, inspect, compare, validate, and install AI-agent capabilities from Capelry. Use when users ask to discover skills for a task, resolve a Capelry slug or ARD URN, install a skill from an HTTPS Git link, install a capability or catalog, bootstrap or update Capelry, select a coding-harness target, sync a local Capelry checkout, validate an Agent Skills package, or prepare a capability archive for publishing.
 license: MIT
 metadata:
   registry: "https://capelry.com"
@@ -74,6 +74,8 @@ python3 <cli> install namespace/catalog/resource --target <active-target>
 `info` resolves exact refs through `/agents`. Normally inspect no more than three refs with `bulk-info`.
 
 ## Install and validate
+
+For a public HTTPS Git link, preview with `python3 <cli> install <url> --ref <commit> --path <directory> --target <active-target> --dry-run --json`. Review the unverified source, then repeat without `--dry-run` when approved. See [Git link options](references/cli.md#public-https-git-links).
 
 The installer supports:
 

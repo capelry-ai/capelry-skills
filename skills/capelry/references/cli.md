@@ -144,3 +144,16 @@ python3 <cli> install-catalog --ard-file ard.json --target codex-project --yes
 ```
 
 The installer never auto-runs project files. It rejects duplicate destinations and limits a workflow to 100 entries. Existing directories are protected by default. Use `--force` only after checking local edits. Each skill is validated and replaced independently. With `--keep-going`, earlier successes remain installed and errors still return a nonzero exit status, including with `--json`. ARD describes discovery. Reproducibility depends on the referenced artifacts.
+
+## Public HTTPS Git links
+
+```bash
+python3 <cli> install https://github.com/capelry-ai/capelry-skills.git --ref v2.4.0 --path skills/capelry --target agents-project --dry-run --json
+python3 <cli> install https://github.com/capelry-ai/capelry-skills/tree/v2.4.0/skills/capelry --target agents-project
+```
+
+Use the active harness target or `--dest` with the exact skill directory. The basename must match the validated frontmatter name. For a repository with one SKILL.md the CLI can infer the directory. Use `--path .` for the root or a relative directory for a collection. Choose a repository URL and `--ref` for branches that contain slashes. The default is HEAD.
+
+GitHub uses codeload with Python alone. Other hosts require Git on PATH and a public HTTPS clone URL. The CLI disables interactive authentication and ignores configured Git credentials. Submodules are not fetched. Keep archives under 32 MiB and selected skills within 16 MiB and 2,000 files. Temporary Git data may require additional disk space. Links and special files in a skill are unsupported.
+
+Review the repository and pin a full commit. A successful preview checks structure and reports the downloaded archive hash. It does not verify authorship or execute skill scripts. A later install fetches the source again. Preserve local edits before approving `--force`. Reload the harness and verify discovery.
