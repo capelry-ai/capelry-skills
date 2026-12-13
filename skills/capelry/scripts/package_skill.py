@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-ROOT_FILES = ("capability.yaml", "SKILL.md", "BOOTSTRAP.md", "ai-catalog.json")
+ROOT_FILES = ("capability.yaml", "SKILL.md", "BOOTSTRAP.md", "ai-catalog.json", "ard.json")
 RESOURCE_DIRS = ("agents", "scripts", "references", "assets")
 EXCLUDED_PARTS = {"__pycache__"}
 EXCLUDED_SUFFIXES = {".bak", ".orig", ".pyc", ".pyo", ".swp", ".tmp", ".zip"}

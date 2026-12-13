@@ -64,7 +64,7 @@ If results are empty or unsuitable, inspect the emitted queries and retry once w
 
 ## Known capability fast path
 
-Use three-part slugs (`namespace/catalog/resource`) or ARD URNs such as `urn:air:...`; do not introduce old two-segment refs.
+Use three-part slugs (`namespace/catalog/resource`) or ARD URNs beginning with `urn:air:` or legacy `urn:ai:`. Avoid old two-segment refs.
 
 ```text
 python3 <cli> info namespace/catalog/resource --install-snippet <active-target>

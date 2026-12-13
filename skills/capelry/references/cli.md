@@ -86,7 +86,7 @@ Default facets cover type, package type, trust state, catalog path, and source r
 
 ```text
 python3 <cli> info namespace/catalog/resource --install-snippet agents-project
-python3 <cli> info urn:air:github.com:org:repo:skill --json
+python3 <cli> info urn:ai:github.com:capelry-ai:capelry-skills:skills:capelry --json
 python3 <cli> bulk-info namespace/catalog/one namespace/catalog/two --install-snippet agents-project
 ```
 
@@ -133,3 +133,14 @@ GET {CAPELRY_REGISTRY_URL}/agents?filter=metadata.com.capelry.slug%20%3D%20'name
 ```
 
 Prefer the CLI because it handles quoting, error shapes, safe install paths, checksums, concise output, and bounded network waits. Each network operation times out after 30 seconds by default; this is not a whole-command deadline. Set `CAPELRY_HTTP_TIMEOUT` to an integer from 1 to 300 when a different limit is required.
+
+### Install a reviewed workflow
+
+Choose a catalog by path or supply an explicit local [ARD 0.91 proposal](https://github.com/ards-project/ard-spec/blob/03063a3c15a16ddf26e9772211b73fec1883590a/spec/ard.md) document. Start with the published [ard.json](https://github.com/capelry-ai/capelry-skills/blob/main/.well-known/ard.json) example. Keep the selected entries in the document's `entries` array. Each needs a unique `urn:air:` identifier, display name, media type and either an inline skill source descriptor or a direct HTTPS skill ZIP URL. Review the source, path and pinned ref or checksum before approving installation.
+
+```bash
+python3 <cli> install-catalog --ard-file ard.json --target codex-project --dry-run
+python3 <cli> install-catalog --ard-file ard.json --target codex-project --yes
+```
+
+The installer never auto-runs project files. It rejects duplicate destinations and limits a workflow to 100 entries. Existing directories are protected by default. Use `--force` only after checking local edits. Each skill is validated and replaced independently. With `--keep-going`, earlier successes remain installed and errors still return a nonzero exit status, including with `--json`. ARD describes discovery. Reproducibility depends on the referenced artifacts.

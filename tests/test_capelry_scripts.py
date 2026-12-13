@@ -725,6 +725,8 @@ class CapelryScriptTests(unittest.TestCase):
             [
                 "application/vnd.capelry.skill+zip",
                 "application/vnd.capelry.skill-source+json",
+                "application/agent-skills+zip",
+                "application/agent-skills+json",
                 "application/example+json",
             ],
         )
@@ -1307,7 +1309,7 @@ class CapelryScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             with mock.patch.object(capelry, "download_github_archive_path") as download:
                 capelry.install_ard_source_entry(conflicting_entry, Path(tmpdir) / "skill", force=False)
-        download.assert_called_once_with("actual", "repo", "", "main", mock.ANY, False)
+        download.assert_called_once_with("actual", "repo", "", "main", mock.ANY, False, read_archive=None)
 
     def test_three_segment_slug_install_name_uses_resource_segment(self) -> None:
         capelry = load_module("capelry_cli_install_name", CAPELRY_SCRIPT)
@@ -2256,7 +2258,7 @@ class CapelryScriptTests(unittest.TestCase):
                 marker.write_text("original", encoding="utf-8")
                 args = SimpleNamespace(dest=str(dest), name=None, target="agents-project", force=True)
 
-                def fake_install(_entry, candidate: Path, force: bool, source=candidate_skill):
+                def fake_install(_entry, candidate: Path, force: bool, source=candidate_skill, *, read_archive=None):
                     self.assertTrue(force)
                     candidate.mkdir(parents=True)
                     (candidate / "SKILL.md").write_text(source, encoding="utf-8")
@@ -2344,7 +2346,7 @@ class CapelryScriptTests(unittest.TestCase):
             args = SimpleNamespace(dest=str(dest), name=None, target="agents-project", force=False)
             observed: dict[str, Path] = {}
 
-            def fake_install(_entry, candidate: Path, force: bool):
+            def fake_install(_entry, candidate: Path, force: bool, *, read_archive=None):
                 self.assertTrue(force)
                 observed["candidate"] = candidate
                 candidate.mkdir(parents=True)
@@ -2465,10 +2467,7 @@ class CapelryScriptTests(unittest.TestCase):
             self.assertFalse(dest.exists())
 
     def test_well_known_ai_catalog_matches_skill_catalog(self) -> None:
-        self_catalog = json.loads(SELF_CATALOG.read_text(encoding="utf-8"))
-        well_known_catalog = json.loads(WELL_KNOWN_CATALOG.read_text(encoding="utf-8"))
-
-        self.assertEqual(well_known_catalog, self_catalog)
+        self.assertEqual(WELL_KNOWN_CATALOG.read_bytes(), SELF_CATALOG.read_bytes())
 
     def test_self_ai_catalog_entry_validates_fixture_shape(self) -> None:
         catalog = json.loads(SELF_CATALOG.read_text(encoding="utf-8"))
@@ -2482,7 +2481,7 @@ class CapelryScriptTests(unittest.TestCase):
             for line in manifest.splitlines()
             if line.strip().startswith("version:")
         )
-        self.assertEqual(manifest_version, "2.2.0")
+        self.assertEqual(manifest_version, "2.3.0")
         self.assertIn(f"capelry-{manifest_version}.zip", manifest)
         entries = catalog["entries"]
         self.assertEqual(len(entries), 1)
@@ -2490,11 +2489,12 @@ class CapelryScriptTests(unittest.TestCase):
         self.assertEqual(entry["version"], manifest_version)
         for field in ("identifier", "displayName", "type", "description", "metadata", "trustManifest"):
             self.assertIn(field, entry)
-        self.assertRegex(entry["identifier"], r"^urn:air:github\.com:[A-Za-z0-9._~-]+:[A-Za-z0-9._~-]+:[A-Za-z0-9._~-]+$")
+        self.assertEqual(entry["identifier"], "urn:ai:github.com:capelry-ai:capelry-skills:skills:capelry")
         self.assertEqual(entry["type"], "application/vnd.capelry.skill-source+json")
         self.assertEqual(("url" in entry) + ("data" in entry), 1)
         self.assertEqual(entry["data"]["repository"], "https://github.com/capelry-ai/capelry-skills")
         self.assertEqual(entry["data"]["path"], "skills/capelry")
+        self.assertEqual(entry["metadata"]["com.capelry.sourcePath"], entry["data"]["path"])
         self.assertEqual(entry["data"]["defaultInstallName"], "capelry")
         self.assertEqual(entry["metadata"]["com.capelry.slug"], "capelry-ai/capelry-skills/capelry")
         self.assertEqual(entry["metadata"]["com.capelry.catalogPath"], "capelry-ai/capelry-skills")
@@ -2515,6 +2515,71 @@ class CapelryScriptTests(unittest.TestCase):
             self.assertTrue(value is None or isinstance(value, (str, int, float, bool)))
         self.assertEqual(entry["trustManifest"]["identity"], "https://github.com/capelry-ai/capelry-skills")
         self.assertEqual(entry["trustManifest"]["identityType"], "https")
+        self.assertEqual(
+            entry["trustManifest"]["provenance"],
+            [{"relation": "publishedFrom", "sourceId": entry["data"]["repository"]}],
+        )
+
+    def test_ard_file_reuses_download_checks_each_entry_and_protects_local_edits(self) -> None:
+        client = load_module("ard_local", CAPELRY_SCRIPT)
+        catalog = json.loads((ROOT / ".well-known/ard.json").read_text())
+        self.assertEqual(catalog, json.loads((SELF_CATALOG.parent / "ard.json").read_text()))
+        entry = catalog["entries"][0]
+        self.assertEqual(entry["data"]["ref"], "v" + client.CAPELRY_SKILL_VERSION)
+        self.assertEqual(entry["version"], client.CAPELRY_SKILL_VERSION)
+        buf = io.BytesIO()
+        entries = []
+        with zipfile.ZipFile(buf, "w") as archive:
+            for skill in ["one", "two"]:
+                archive.writestr(f"repo/skills/{skill}/SKILL.md",
+                                 f"---\nname: {skill}\ndescription: Test catalog install\n---\n")
+                entries.append({"identifier": f"urn:air:example.org:Team/{skill}:skill",
+                                "displayName": skill, "type": entry["type"],
+                                "data": {"archiveUrl": "https://example.org/source.zip", "path": f"skills/{skill}"}})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(client, "fetch_bytes", return_value=buf.getvalue()) as fetch:
+            manifest = Path(tmp) / "ard.json"
+            def run(*flags):
+                manifest.write_text(json.dumps({"entries": entries}))
+                args = client.build_parser().parse_args(["install-catalog", "--ard-file", str(manifest), "--yes", "--json", *flags])
+                out = io.StringIO()
+                with mock.patch.object(client, "resolve_install_dest", side_effect=lambda _, name: Path(tmp) / name):
+                    with contextlib.redirect_stdout(out):
+                        client.command_install_catalog(args)
+                return json.loads(out.getvalue())
+            self.assertEqual(run("--dry-run")["count"], 2)
+            fetch.assert_not_called()
+            self.assertEqual(run()["count"], 2)
+            fetch.assert_called_once_with("https://example.org/source.zip")
+            installed = Path(tmp) / "two/SKILL.md"
+            installed.write_text("local edit")
+            with self.assertRaises(SystemExit) as failure:
+                run()
+            self.assertEqual(failure.exception.code, 1)
+            self.assertEqual(fetch.call_count, 1)
+            entries[1]["data"]["archiveChecksumSha256"] = "0" * 64
+            with self.assertRaises(SystemExit):
+                run("--force")
+            self.assertEqual(installed.read_text(), "local edit")
+            self.assertEqual(fetch.call_count, 2)
+            entries[1]["data"].pop("archiveChecksumSha256")
+            self.assertEqual(run("--force")["count"], 2)
+            self.assertIn("name: two", installed.read_text())
+            entries[1]["data"]["defaultInstallName"] = "one"
+            with self.assertRaisesRegex(SystemExit, "same destination"):
+                run("--force")
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_local_ard_file_rejects_invalid_or_ambiguous_entries(self) -> None:
+        client = load_module("ard_bad", CAPELRY_SCRIPT)
+        entry = json.loads((ROOT / ".well-known/ard.json").read_text())["entries"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ard.json"
+            for entries in [[], [entry, entry], [{**entry, "identifier": "urn:air:example.org:a:b:c"}],
+                            [{**entry, "url": "https://example.org/foo"}],
+                            [{**entry, "data": {"archiveUrl": "file:///tmp/archive"}}]]:
+                path.write_text(json.dumps({"entries": entries}))
+                with self.assertRaises(SystemExit):
+                    client.read_ard_workflow(path, 100)
 
     def test_install_catalog_dry_run_plans_supported_entries(self) -> None:
         with RegistryFixture() as fixture:
@@ -2600,7 +2665,7 @@ class CapelryScriptTests(unittest.TestCase):
             backup = Path(payload["backup"])
             self.assertTrue((dest / "SKILL.md").exists())
             self.assertTrue((dest / "scripts" / "capelry.py").exists())
-            self.assertEqual(payload["sourceVersion"], "2.2.0")
+            self.assertEqual(payload["sourceVersion"], "2.3.0")
             self.assertEqual(payload["destVersion"], "0.0.1")
             self.assertEqual(payload["backupPolicy"], "archive")
             self.assertTrue(backup.exists())
@@ -2784,8 +2849,9 @@ class CapelryScriptTests(unittest.TestCase):
                     "install_ard_entry_for_args",
                     side_effect=[SystemExit("Unable to reach archive: timed out"), successful],
                 ):
-                    with contextlib.redirect_stdout(output):
+                    with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as failure:
                         capelry.command_install_catalog(args)
+                    self.assertEqual(failure.exception.code, 1)
 
         payload = json.loads(output.getvalue())
         self.assertEqual(payload["count"], 1)

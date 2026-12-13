@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -20,9 +21,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Callable
 
-CAPELRY_SKILL_VERSION = "2.2.0"
+CAPELRY_SKILL_VERSION = "2.3.0"
 DEFAULT_REGISTRY = "https://capelry.com"
 SELF_GITHUB_REPOSITORY = "capelry-ai/capelry-skills"
 SELF_SOURCE_PATH = "skills/capelry"
@@ -36,7 +37,12 @@ DEFAULT_DISCOVERY_SEARCH_LIMIT = 10
 ARD_SKILL_MEDIA_TYPES = (
     "application/vnd.capelry.skill+zip",
     "application/vnd.capelry.skill-source+json",
+    "application/agent-skills+zip",
+    "application/agent-skills+json",
 )
+ArchiveReader = Callable[[str], bytes]
+AIR_PART = r"(?:[a-zA-Z0-9._~!$&'()*+,;=@/-]|%[0-9a-fA-F]{2})+"
+AIR_IDENTIFIER = re.compile(rf"urn:air:[a-zA-Z0-9.-]+:({AIR_PART})(?::{AIR_PART})?")
 ARD_PACKAGE_TYPE_MEDIA_TYPES = {
     "skill": ARD_SKILL_MEDIA_TYPES,
 }
@@ -1362,9 +1368,9 @@ def github_archive_rel_members(zf: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo
     return rel_members
 
 
-def download_github_archive_path(owner: str, repo: str, path: str, ref: str, dest: Path, force: bool) -> None:
+def download_github_archive_path(owner: str, repo: str, path: str, ref: str, dest: Path, force: bool, *, read_archive: ArchiveReader | None = None) -> None:
     source_path_value = normalize_github_source_path(path)
-    archive = fetch_bytes(github_archive_url(owner, repo, ref))
+    archive = (read_archive or fetch_bytes)(github_archive_url(owner, repo, ref))
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         rel_members = github_archive_rel_members(zf)
@@ -2084,6 +2090,9 @@ def ard_entry_install_name(entry: dict[str, Any], requested_ref: str) -> str:
         return slugify_install_name(slug.rsplit("/", 1)[-1])
     identifier = entry.get("identifier")
     if isinstance(identifier, str) and identifier:
+        match = AIR_IDENTIFIER.fullmatch(identifier)
+        if match:
+            return slugify_install_name(match.group(1).rsplit("/", 1)[-1])
         return slugify_install_name(identifier.rsplit(":", 1)[-1].rsplit("/", 1)[-1])
     display_name = entry.get("displayName")
     if isinstance(display_name, str) and display_name:
@@ -2105,9 +2114,11 @@ def download_archive_source_path(
     dest: Path,
     force: bool,
     expected_checksum: str | None,
+    *,
+    read_archive: ArchiveReader | None = None,
 ) -> str:
     source_path_value = normalize_github_source_path(source_path_value)
-    archive = fetch_bytes(archive_url)
+    archive = (read_archive or fetch_bytes)(archive_url)
     checksum = verify_archive_checksum(archive, expected_checksum)
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         rel_members = github_archive_rel_members(zf)
@@ -2172,18 +2183,18 @@ def resolve_ard_entry_for_install(base: str, ref: str) -> dict[str, Any]:
     return entries[0]
 
 
-def install_ard_zip_entry(entry: dict[str, Any], dest: Path, force: bool) -> tuple[str, str]:
+def install_ard_zip_entry(entry: dict[str, Any], dest: Path, force: bool, *, read_archive: ArchiveReader | None = None) -> tuple[str, str]:
     archive_url = ard_archive_url(entry)
     if not archive_url:
         raise SystemExit("ARD zip entry did not include an archive URL")
-    archive = fetch_bytes(archive_url)
+    archive = (read_archive or fetch_bytes)(archive_url)
     checksum = verify_archive_checksum(archive, ard_archive_checksum(entry))
     if not extract_skill_archive(archive, dest, force):
         raise SystemExit("ARD zip archive did not contain SKILL.md")
     return "ARD skill zip", checksum
 
 
-def install_ard_source_entry(entry: dict[str, Any], dest: Path, force: bool) -> tuple[str, str | None]:
+def install_ard_source_entry(entry: dict[str, Any], dest: Path, force: bool, *, read_archive: ArchiveReader | None = None) -> tuple[str, str | None]:
     descriptor = ard_source_descriptor(entry)
     archive_url = source_descriptor_value(descriptor, entry, "archiveUrl", "com.capelry.sourceArchiveUrl")
     source_path_value = source_descriptor_value(descriptor, entry, "path", "sourcePath", "com.capelry.sourcePath", "metadata.com.capelry.sourcePath") or ""
@@ -2205,6 +2216,7 @@ def install_ard_source_entry(entry: dict[str, Any], dest: Path, force: bool) -> 
             dest,
             force,
             archive_checksum,
+            read_archive=read_archive,
         )
         return f"ARD source archive descriptor at {ref}", checksum
 
@@ -2212,7 +2224,7 @@ def install_ard_source_entry(entry: dict[str, Any], dest: Path, force: bool) -> 
         parts = github_parts(repository)
         if parts:
             owner, repo = parts
-            download_github_archive_path(owner, repo, source_path_value, ref, dest, force)
+            download_github_archive_path(owner, repo, source_path_value, ref, dest, force, read_archive=read_archive)
             return f"ARD GitHub source descriptor at {ref}", None
 
     raise SystemExit("ARD source entry did not include a supported GitHub repository or source archive descriptor")
@@ -2224,13 +2236,13 @@ def unsupported_ard_install_message(entry: dict[str, Any]) -> str:
     return f"Unsupported ARD media type for automatic install: {ard_entry_media_type(entry)}.{guidance}"
 
 
-def install_ard_entry(entry: dict[str, Any], dest: Path, force: bool) -> tuple[str, str | None]:
+def install_ard_entry(entry: dict[str, Any], dest: Path, force: bool, *, read_archive: ArchiveReader | None = None) -> tuple[str, str | None]:
     media_type = ard_entry_media_type(entry)
-    if media_type == "application/vnd.capelry.skill+zip":
-        installed_from, checksum = install_ard_zip_entry(entry, dest, force)
+    if media_type in ("application/vnd.capelry.skill+zip", "application/agent-skills+zip"):
+        installed_from, checksum = install_ard_zip_entry(entry, dest, force, read_archive=read_archive)
         return installed_from, checksum
-    if media_type == "application/vnd.capelry.skill-source+json":
-        return install_ard_source_entry(entry, dest, force)
+    if media_type in ("application/vnd.capelry.skill-source+json", "application/agent-skills+json"):
+        return install_ard_source_entry(entry, dest, force, read_archive=read_archive)
     raise SystemExit(unsupported_ard_install_message(entry))
 
 
@@ -2238,6 +2250,8 @@ def install_ard_entry_for_args(
     entry: dict[str, Any],
     args: argparse.Namespace,
     install_name: str,
+    *,
+    read_archive: ArchiveReader | None = None,
 ) -> tuple[Path, str, str | None, dict[str, Any]]:
     dest = resolve_install_dest(args, install_name)
     if path_exists(dest) and not args.force:
@@ -2245,7 +2259,7 @@ def install_ard_entry_for_args(
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{dest.name}.install-", dir=str(dest.parent)) as temp_root:
         candidate = Path(temp_root) / dest.name
-        installed_from, checksum = install_ard_entry(entry, candidate, force=True)
+        installed_from, checksum = install_ard_entry(entry, candidate, force=True, read_archive=read_archive)
         validation = require_valid_skill(candidate, expected_name=dest.name)
         replace_skill_dir(dest, candidate, keep_backup=False)
         validation = {**validation, "path": str(dest / "SKILL.md")}
@@ -2306,14 +2320,60 @@ def catalog_install_entries(base: str, catalog: str, limit: int) -> list[dict[st
     return [entry for entry in entries if ard_entry_media_type(entry) in ARD_SKILL_MEDIA_TYPES]
 
 
+def read_ard_workflow(path: Path, limit: int) -> list[dict[str, Any]]:
+    """Read a user-selected ARD document. Never discover install instructions implicitly."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot read ARD file {path}: {error}") from error
+    entries = document.get("entries") if isinstance(document, dict) else None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= limit:
+        raise SystemExit(f"ARD file must contain between 1 and {limit} entries")
+    seen: set[str] = set()
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise SystemExit(f"Invalid ARD entry {index}")
+        identifier = entry.get("identifier")
+        if not isinstance(identifier, str) or not AIR_IDENTIFIER.fullmatch(identifier) or identifier in seen:
+            raise SystemExit(f"Expected a unique urn:air identifier at entry {index}")
+        seen.add(identifier)
+        name = entry.get("displayName")
+        if not isinstance(name, str) or not name.strip() or ("data" in entry) == ("url" in entry):
+            raise SystemExit(f"Entry {index} requires displayName and exactly one of data or url")
+        media_type = ard_entry_media_type(entry)
+        if media_type not in ARD_SKILL_MEDIA_TYPES:
+            raise SystemExit(unsupported_ard_install_message(entry))
+        if media_type.endswith("+zip"):
+            url = ard_archive_url(entry)
+            if not isinstance(entry.get("url"), str) or url != entry["url"]:
+                raise SystemExit(f"Entry {index} requires a direct skill ZIP url")
+        else:
+            data = ard_source_descriptor(entry)
+            if not data or not (data.get("archiveUrl") or github_parts(str(data.get("repository") or ""))):
+                raise SystemExit(f"Entry {index} requires an inline skill source descriptor")
+            url = source_descriptor_value(data, entry, "archiveUrl", "com.capelry.sourceArchiveUrl")
+        if url is not None and (not isinstance(url, str) or not re.fullmatch(r"https://[^/\s]+/[^\s]+", url)):
+            raise SystemExit(f"Entry {index} requires an HTTPS archive URL")
+    return entries
+
+
 def command_install_catalog(args: argparse.Namespace) -> None:
     base = registry_base(args)
     limit = clamp_api_search_limit(args.limit) or API_SEARCH_LIMIT_MAX
-    entries = catalog_install_entries(base, args.catalog, limit)
+    if args.ard_file:
+        entries = read_ard_workflow(args.ard_file, limit)
+        args.catalog = str(args.ard_file)
+    else:
+        entries = catalog_install_entries(base, args.catalog, limit)
+    destinations: set[str] = set()
     planned: list[dict[str, Any]] = []
     for entry in entries:
         ref = ard_slug(entry) or str(entry.get("identifier") or "")
         dest = resolve_install_dest(args, ard_entry_install_name(entry, ref))
+        key = str(dest).casefold()
+        if key in destinations:
+            raise SystemExit(f"Multiple entries target the same destination: {dest}")
+        destinations.add(key)
         planned.append(
             {
                 "ref": ref,
@@ -2351,12 +2411,15 @@ def command_install_catalog(args: argparse.Namespace) -> None:
 
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    # Cache bytes for adjacent skills in the same repository, never across invocations.
+    read_archive = lru_cache(maxsize=1)(fetch_bytes)
     for item, entry in zip(planned, entries):
         try:
             dest, installed_from, checksum, validation = install_ard_entry_for_args(
                 entry,
                 args,
                 str(item["skillName"]),
+                read_archive=read_archive,
             )
             result = {
                 **item,
@@ -2389,6 +2452,8 @@ def command_install_catalog(args: argparse.Namespace) -> None:
     }
     if args.json_output:
         print_json(payload)
+        if errors:
+            raise SystemExit(1)
         return
     print(f"Installed {len(results)} supported skill entries from {args.catalog} to {args.target}.")
     for result in results:
@@ -2958,7 +3023,7 @@ def build_parser() -> argparse.ArgumentParser:
     discover.set_defaults(func=command_discover)
 
     info = subparsers.add_parser("info", help="Show ARD entry details")
-    info.add_argument("ref", help="ARD slug namespace/catalog/resource or urn:air:...")
+    info.add_argument("ref", help="ARD slug namespace/catalog/resource or urn:air:... (legacy urn:ai:... accepted)")
     add_install_snippet_argument(info)
     add_json_argument(info)
     info.set_defaults(func=command_info)
@@ -2989,7 +3054,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_skill.set_defaults(func=command_validate_skill)
 
     install = subparsers.add_parser("install", help="Install and validate a supported skill from an ARD entry")
-    install.add_argument("ref", help="ARD slug namespace/catalog/resource or urn:air:...")
+    install.add_argument("ref", help="ARD slug namespace/catalog/resource or urn:air:... (legacy urn:ai:... accepted)")
     install.add_argument("--target", choices=sorted(TARGET_ROOTS), default="agents-project")
     install.add_argument("--dest", help="Exact destination directory")
     install.add_argument("--name", help="Install directory name override; must match SKILL.md name")
@@ -2998,7 +3063,9 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=command_install)
 
     install_catalog = subparsers.add_parser("install-catalog", help="Install all supported skills from an ARD catalog path")
-    install_catalog.add_argument("catalog", help="Catalog path namespace/catalog, e.g. y30k/ai-capabilities")
+    catalog_source = install_catalog.add_mutually_exclusive_group(required=True)
+    catalog_source.add_argument("--ard-file", type=Path, help="Reviewed local ARD 0.91 JSON file of skill entries")
+    catalog_source.add_argument("catalog", nargs="?", help="Catalog path namespace/catalog, e.g. y30k/ai-capabilities")
     install_catalog.add_argument("--target", choices=sorted(TARGET_ROOTS), default="agents-project")
     install_catalog.add_argument("--force", action="store_true", help="Replace existing skill directories")
     install_catalog.add_argument("--yes", "-y", action="store_true", help="Skip confirmation for non-interactive catalog installs")
