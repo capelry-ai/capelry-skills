@@ -125,3 +125,23 @@ class GitInstallTests(unittest.TestCase):
                 install(bundle({"SKILL.md": SKILL, name: "bad"}), REPO, "--dry-run")
         with mock.patch.object(cli, "GIT_SKILL_LIMIT", 4), self.assertRaises(SystemExit):
             install(bundle({"SKILL.md": SKILL}), REPO, "--dry-run")
+
+    @unittest.skipIf(os.name == "nt", "POSIX file permissions")
+    def test_executable_helpers_keep_only_safe_permissions(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("root/SKILL.md", SKILL)
+            for filename, mode in [("run.sh", 0o107755), ("note", 0o100644)]:
+                member = zipfile.ZipInfo("root/scripts/" + filename)
+                member.create_system = 3
+                member.external_attr = mode << 16
+                archive.writestr(member, "fixture")
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp) / "demo"
+            previous = os.umask(0o022)
+            try:
+                install(data.getvalue(), REPO, "--dest", str(dest))
+            finally:
+                os.umask(previous)
+            self.assertEqual((dest / "scripts/run.sh").stat().st_mode & 0o7777, 0o755)
+            self.assertEqual((dest / "scripts/note").stat().st_mode & 0o7777, 0o644)

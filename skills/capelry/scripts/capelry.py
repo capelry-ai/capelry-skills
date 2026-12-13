@@ -2390,6 +2390,12 @@ def extract_git_skill(data: bytes, path: str | None, candidate: Path) -> str:
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as output:
                 output.write(archive.read(member))
+            if os.name != "nt" and member.create_system == 3 and kind == 0o100000:
+                # Honor the local umask. Only grant execution to existing readers.
+                mode = target.stat().st_mode & 0o666
+                executable = (member.external_attr >> 16) & 0o111
+                if executable:
+                    target.chmod(mode | (executable & (mode >> 2)))
         return path
 
 
