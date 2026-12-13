@@ -1,0 +1,58 @@
+{
+  "entries": [
+    {
+      "identifier": "urn:air:github.com:capelry-ai/capelry-skills/skills/capelry:skill",
+      "displayName": "Capelry ARD Client Skill",
+      "type": "application/agent-skills+json",
+      "data": {
+        "repository": "https://github.com/capelry-ai/capelry-skills",
+        "path": "skills/capelry",
+        "ref": "v2.3.0",
+        "archiveUrl": "https://codeload.github.com/capelry-ai/capelry-skills/zip/v2.3.0",
+        "defaultInstallName": "capelry"
+      },
+      "description": "Harness-aware ARD discovery and install client. Selects verified skill roots for major coding agents, validates portable SKILL.md metadata, installs transactionally, and reports harness-specific activation steps.",
+      "tags": [
+        "ard",
+        "ai-catalog",
+        "catalog",
+        "capelry",
+        "skill",
+        "registry",
+        "bootstrap"
+      ],
+      "capabilities": [
+        "search",
+        "explore",
+        "discover",
+        "inspect",
+        "install",
+        "validate",
+        "harness-targeting",
+        "bootstrap",
+        "self-update"
+      ],
+      "representativeQueries": [
+        "search an ARD registry from an agent",
+        "install a Capelry skill into the correct Claude Code or Codex directory",
+        "validate Agent Skills frontmatter before installation",
+        "explore Capelry catalog facets",
+        "bootstrap capability discovery into a fresh coding project"
+      ],
+      "version": "2.3.0",
+      "updatedAt": "2026-12-12T00:00:00Z",
+      "metadata": {
+        "com.capelry.packageType": "skill",
+        "com.capelry.slug": "capelry-ai/capelry-skills/capelry",
+        "com.capelry.catalogPath": "capelry-ai/capelry-skills",
+        "com.capelry.catalogSlug": "capelry-skills",
+        "com.capelry.catalogUrl": "https://github.com/capelry-ai/capelry-skills",
+        "com.capelry.trustState": "source-hosted",
+        "com.capelry.sourceRepository": "https://github.com/capelry-ai/capelry-skills",
+        "com.capelry.sourceRepositoryFullName": "capelry-ai/capelry-skills",
+        "com.capelry.sourcePath": "skills/capelry",
+        "com.capelry.installTargets": "agents-project,agents-global,claude-project,claude-global,codex-project,codex-global,pi-project,pi-global,opencode-project,opencode-global,gemini-project,gemini-global,cursor-project,cursor-global,windsurf-project,windsurf-global,copilot-project,copilot-global,cline-project,cline-global,roo-project,roo-global,junie-project,junie-global,kiro-project,kiro-global,factory-project,factory-global"
+      }
+    }
+  ]
+}

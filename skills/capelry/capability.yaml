@@ -3,7 +3,7 @@ kind: Capability
 metadata:
   namespace: capelry
   name: capelry
-  version: 2.2.0
+  version: 2.3.0
   title: Capelry
 spec:
   type: skill
@@ -127,7 +127,7 @@ spec:
       notes: Portable project target for harnesses that document .agents/skills discovery.
       commands:
         - mkdir -p .agents/skills/capelry
-        - unzip -oq capelry-2.2.0.zip -d .agents/skills/capelry
+        - unzip -oq capelry-2.3.0.zip -d .agents/skills/capelry
     - target: claude-project
       path: .claude/skills/capelry
       notes: Project-local Claude Code install.

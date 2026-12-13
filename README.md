@@ -200,7 +200,7 @@ Use `--dest /path/to/skills/capelry` for an exact destination. `sync-install` ke
 
 ## Release versioning
 
-Release GitHub tags and releases as stable `vX.X.X` refs, for example `v2.2.0`. Keep `skills/capelry/capability.yaml` at the matching registry package version without the `v` prefix, for example `2.2.0`.
+Release GitHub tags and releases as stable `vX.X.X` refs, for example `v2.3.0`. Keep `skills/capelry/capability.yaml` at the matching registry package version without the `v` prefix, for example `2.3.0`.
 
 Recommended release flow:
 
@@ -309,3 +309,14 @@ Skills are executable instructions. Prefer the workflow: search → info → com
   <p><strong>Ready?</strong></p>
   <p>Send your agent to <a href="https://github.com/capelry-ai/capelry-skills/raw/main/skills/capelry/BOOTSTRAP.md">BOOTSTRAP.md</a> and let it start foraging for skills. 🌿</p>
 </div>
+
+### Install a reviewed workflow
+
+Choose a catalog by path or supply an explicit local [ARD 0.91 proposal](https://github.com/ards-project/ard-spec/blob/03063a3c15a16ddf26e9772211b73fec1883590a/spec/ard.md) document. Start with the published [ard.json](https://github.com/capelry-ai/capelry-skills/blob/main/.well-known/ard.json) example. Keep the selected entries in the document's `entries` array. Each needs a unique `urn:air:` identifier, display name, media type and either an inline skill source descriptor or a direct HTTPS skill ZIP URL. Review the source, path and pinned ref or checksum before approving installation.
+
+```bash
+python3 <capelry-skill-dir>/scripts/capelry.py install-catalog --ard-file ard.json --target codex-project --dry-run
+python3 <capelry-skill-dir>/scripts/capelry.py install-catalog --ard-file ard.json --target codex-project --yes
+```
+
+The installer never auto-runs project files. It rejects duplicate destinations and limits a workflow to 100 entries. Existing directories are protected by default. Use `--force` only after checking local edits. Each skill is validated and replaced independently. With `--keep-going`, earlier successes remain installed and errors still return a nonzero exit status, including with `--json`. ARD describes discovery. Reproducibility depends on the referenced artifacts.
