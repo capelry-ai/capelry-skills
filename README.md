@@ -200,7 +200,7 @@ Use `--dest /path/to/skills/capelry` for an exact destination. `sync-install` ke
 
 ## Release versioning
 
-Release GitHub tags and releases as stable `vX.X.X` refs, for example `v2.3.0`. Keep `skills/capelry/capability.yaml` at the matching registry package version without the `v` prefix, for example `2.3.0`.
+Release GitHub tags and releases as stable `vX.X.X` refs, for example `v2.4.0`. Keep `skills/capelry/capability.yaml` at the matching registry package version without the `v` prefix, for example `2.4.0`.
 
 Recommended release flow:
 
@@ -279,6 +279,16 @@ Useful links:
 | [`skills/capelry/scripts/bootstrap.py`](https://github.com/capelry-ai/capelry-skills/blob/main/skills/capelry/scripts/bootstrap.py) | OS-neutral, validated, transactional GitHub-source bootstrap installer. |
 | [`skills/capelry/scripts/capelry.py`](https://github.com/capelry-ai/capelry-skills/blob/main/skills/capelry/scripts/capelry.py) | Stdlib-only registry and self-update CLI. |
 | [`skills/capelry/scripts/package_skill.py`](https://github.com/capelry-ai/capelry-skills/blob/main/skills/capelry/scripts/package_skill.py) | Deterministic allowlisted release archive builder. |
+
+## Install from a public Git repository
+
+Preview one skill from a repository or GitHub tree URL. Run from the destination project and use the installed Capelry CLI path.
+
+```bash
+python3 <cli> install https://github.com/capelry-ai/capelry-skills.git --ref v2.4.0 --path skills/capelry --target agents-project --dry-run --json
+```
+
+Review the unverified source, choose your harness target and pin a commit. Remove `--dry-run` to install. GitHub works with Python alone. Other hosts require Git. See [Git link options](skills/capelry/references/cli.md#public-https-git-links).
 
 ## Install targets
 

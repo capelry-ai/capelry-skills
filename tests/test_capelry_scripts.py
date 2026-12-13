@@ -2481,7 +2481,7 @@ class CapelryScriptTests(unittest.TestCase):
             for line in manifest.splitlines()
             if line.strip().startswith("version:")
         )
-        self.assertEqual(manifest_version, "2.3.0")
+        self.assertEqual(manifest_version, "2.4.0")
         self.assertIn(f"capelry-{manifest_version}.zip", manifest)
         entries = catalog["entries"]
         self.assertEqual(len(entries), 1)
@@ -2665,7 +2665,7 @@ class CapelryScriptTests(unittest.TestCase):
             backup = Path(payload["backup"])
             self.assertTrue((dest / "SKILL.md").exists())
             self.assertTrue((dest / "scripts" / "capelry.py").exists())
-            self.assertEqual(payload["sourceVersion"], "2.3.0")
+            self.assertEqual(payload["sourceVersion"], "2.4.0")
             self.assertEqual(payload["destVersion"], "0.0.1")
             self.assertEqual(payload["backupPolicy"], "archive")
             self.assertTrue(backup.exists())

@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -23,7 +24,7 @@ import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
 
-CAPELRY_SKILL_VERSION = "2.3.0"
+CAPELRY_SKILL_VERSION = "2.4.0"
 DEFAULT_REGISTRY = "https://capelry.com"
 SELF_GITHUB_REPOSITORY = "capelry-ai/capelry-skills"
 SELF_SOURCE_PATH = "skills/capelry"
@@ -2266,7 +2267,188 @@ def install_ard_entry_for_args(
     return dest, installed_from, checksum, validation
 
 
+GIT_ARCHIVE_LIMIT = 32 * 1024 * 1024
+GIT_SKILL_LIMIT = 16 * 1024 * 1024
+
+
+def git_link(url: str, ref: str | None, path: str | None) -> tuple[str, str, str | None]:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        raise SystemExit("Invalid HTTPS Git URL.") from None
+    if (parsed.scheme != "https" or not host or parsed.username is not None or
+            not re.fullmatch(r"[A-Za-z0-9.-]+", host) or port == 0 or "?" in url or "#" in url or
+            "\\" in url or any(ord(c) <= 32 for c in url)):
+        raise SystemExit("Use a public HTTPS Git URL without credentials, query or fragment.")
+    parts = parsed.path.strip("/").split("/")
+    if (host == "github.com" and len(parts) < 2) or any(
+            p in ("", ".", "..") or not re.fullmatch(r"[\w.@+~-]+", p) for p in parts):
+        raise SystemExit("Expected the HTTPS clone URL of a Git repository.")
+    if host == "github.com" and len(parts) > 2:
+        if len(parts) < 4 or parts[2] != "tree" or ref is not None or path is not None:
+            raise SystemExit("Use a GitHub tree URL alone or a repository URL with --ref and --path.")
+        ref = parts[3]
+        path = "/".join(parts[4:]) or "."
+        parts = parts[:2]
+    if ref is None:
+        ref = "HEAD"
+    if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", ref) or ".." in ref
+            or "//" in ref or ref.endswith(("/", "."))):
+        raise SystemExit("Expected a branch, tag or commit for --ref.")
+    if path is not None and path != ".":
+        if not path or "\\" in path or normalized_archive_path(path).as_posix() != path:
+            raise SystemExit("Use a relative skill directory for --path.")
+    return "https://" + parsed.netloc + "/" + "/".join(parts), ref, path
+
+
+def git_archive(repository: str, ref: str, work: Path) -> bytes:
+    parsed = urllib.parse.urlsplit(repository)
+    if parsed.netloc.lower() == "github.com":
+        owner, repo = parsed.path.strip("/").split("/")
+        url = github_archive_url(owner, repo.removesuffix(".git"), ref)
+        request = urllib.request.Request(url, headers=http_headers(url))
+        try:
+            with urllib.request.urlopen(request, timeout=http_timeout_seconds()) as response:
+                data = response.read(GIT_ARCHIVE_LIMIT + 1)
+        except (OSError, urllib.error.URLError) as error:
+            raise SystemExit("Unable to download the public GitHub archive. Check the repository and ref.") from error
+    else:
+        # Fetch into a private bare repo. Do not check out, recurse, use ambient
+        # credentials, inherit Git configuration, run hooks or follow redirects.
+        env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
+        env.update(HOME=str(work), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_ALLOW_PROTOCOL="https", GIT_TERMINAL_PROMPT="0")
+
+        def git(*args: str) -> None:
+            try:
+                subprocess.run(["git", "-c", "http.followRedirects=false", *args],
+                               cwd=work, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=http_timeout_seconds(), check=True)
+            except FileNotFoundError:
+                raise SystemExit("This host requires Git on PATH. GitHub links also work with Python alone.") from None
+            except (OSError, subprocess.SubprocessError) as error:
+                raise SystemExit("Could not read public HTTPS Git source. Check the clone URL, ref and timeout.") from error
+
+        git("init", "--bare", "--template=")
+        git("fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", repository, ref)
+        git("archive", "--format=zip", "--prefix=source/", "--output=source.zip", "FETCH_HEAD")
+        with (work / "source.zip").open("rb") as source:
+            data = source.read(GIT_ARCHIVE_LIMIT + 1)
+    if len(data) > GIT_ARCHIVE_LIMIT:
+        raise SystemExit("Git archive exceeds 32 MiB.")
+    return data
+
+
+def portable_git_component(part: str) -> bool:
+    if part.casefold() == ".git" or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"|?*]', part):
+        return False
+    # Check Windows device names on every host, including when packaging on Linux.
+    return not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+                            part.partition(".")[0].rstrip(), re.IGNORECASE)
+
+
+def extract_git_skill(data: bytes, path: str | None, candidate: Path) -> str:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files: dict[str, zipfile.ZipInfo] = {}
+        roots: set[str] = set()
+        for member in safe_zip_members(archive):
+            parts = normalized_archive_path(member.filename).parts
+            if len(parts) < 2 or "\\" in member.filename:
+                raise SystemExit("Expected one repository archive root.")
+            roots.add(parts[0])
+            rel = "/".join(parts[1:])
+            if rel in files or len(roots) != 1:
+                raise SystemExit("Ambiguous repository archive.")
+            files[rel] = member
+        if path is None:
+            paths = [str(PurePosixPath(name).parent) for name in files if PurePosixPath(name).name == "SKILL.md"]
+            if len(paths) != 1:
+                raise SystemExit("Expected one SKILL.md. Select a skill directory with --path (use . for root).")
+            path = paths[0]
+        prefix = "" if path == "." else path + "/"
+        if prefix + "SKILL.md" not in files:
+            raise SystemExit("The selected Git directory must contain SKILL.md.")
+        total = 0
+        seen: set[str] = set()
+        for name, member in files.items():
+            if not name.startswith(prefix):
+                continue
+            relative = name[len(prefix):]
+            parts = relative.split("/")
+            kind = (member.external_attr >> 16) & 0o170000
+            if (kind not in (0, 0o100000) or relative.casefold() in seen or
+                    not all(portable_git_component(part) for part in parts)):
+                raise SystemExit("Unsupported link, special file or non-portable Git path.")
+            seen.add(relative.casefold())
+            total += member.file_size
+            if total > GIT_SKILL_LIMIT or len(seen) > 2000:
+                raise SystemExit("Selected skill exceeds 16 MiB or 2,000 files.")
+            target = candidate / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(archive.read(member))
+            if os.name != "nt" and member.create_system == 3 and kind == 0o100000:
+                # Honor the local umask. Only grant execution to existing readers.
+                mode = target.stat().st_mode & 0o666
+                executable = (member.external_attr >> 16) & 0o111
+                if executable:
+                    target.chmod(mode | (executable & (mode >> 2)))
+        return path
+
+
+def install_git_link(args: argparse.Namespace) -> None:
+    repository, ref, path = git_link(args.ref, args.git_ref, args.git_path)
+    with tempfile.TemporaryDirectory(prefix="capelry-git-") as directory:
+        work = Path(directory)
+        data = git_archive(repository, ref, work)
+        candidate = work / "candidate"
+        try:
+            path = extract_git_skill(data, path, candidate)
+        except (OSError, zipfile.BadZipFile, RuntimeError) as error:
+            raise SystemExit("Could not extract the selected skill from the Git archive.") from error
+        # The destination is inferred only after frontmatter validation.
+        validation = require_valid_skill(candidate, expected_name="")
+        name = validation["name"]
+        dest = resolve_install_dest(args, name)
+        if dest.name != name or (args.name is not None and args.name != name):
+            raise SystemExit("Install directory name must match the SKILL.md name.")
+        exists = path_exists(dest)
+        if not args.dry_run:
+            if exists and not args.force:
+                raise SystemExit(f"Destination already exists: {dest}\nUse --force to replace it.")
+            if exists and (dest.is_symlink() or not (dest / "SKILL.md").is_file()):
+                raise SystemExit("Refusing to replace a link or a directory without SKILL.md.")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=f".{name}.install-", dir=str(dest.parent)) as stage:
+                staged = shutil.copytree(candidate, Path(stage) / name)
+                require_valid_skill(staged)
+                replace_skill_dir(dest, staged, keep_backup=False)
+    result = {"api": "git", "repository": repository, "ref": ref, "path": path, "skillName": name,
+              "destination": str(dest), "target": None if args.dest else args.target,
+              "dryRun": args.dry_run, "destinationExists": exists, "trustState": "unverified",
+              "validation": {**validation, "path": str(dest / "SKILL.md")},
+              "checksumSha256": hashlib.sha256(data).hexdigest(),
+              "next": "Review the source and pin a commit before installation." if args.dry_run else
+              (target_next_step(args.target, name) if not args.dest else "Reload the active harness.")}
+    if args.json_output:
+        print_json(result)
+        return
+    print(f"Unverified Git source {repository} at {ref}, directory {path}")
+    print(f"{'Would install' if args.dry_run else 'Installed'} {name} to {dest}")
+    if args.dry_run and exists:
+        print("Destination exists. Replacement requires --force.")
+    print(result["next"])
+
+
 def command_install(args: argparse.Namespace) -> None:
+    if not args.ref.startswith(("urn:ai:", "urn:air:")) and ("://" in args.ref or args.ref.startswith("git@")):
+        install_git_link(args)
+        return
+    if getattr(args, "git_ref", None) is not None or getattr(args, "git_path", None) is not None or getattr(args, "dry_run", False):
+        raise SystemExit("--ref, --path and --dry-run require an HTTPS Git link for single installs.")
     base = registry_base(args)
     entry = resolve_ard_entry_for_install(base, args.ref)
     media_type = ard_entry_media_type(entry)
@@ -3053,12 +3235,15 @@ def build_parser() -> argparse.ArgumentParser:
     add_json_argument(validate_skill)
     validate_skill.set_defaults(func=command_validate_skill)
 
-    install = subparsers.add_parser("install", help="Install and validate a supported skill from an ARD entry")
-    install.add_argument("ref", help="ARD slug namespace/catalog/resource or urn:air:... (legacy urn:ai:... accepted)")
+    install = subparsers.add_parser("install", help="Install an Agent Skill from ARD or public HTTPS Git")
+    install.add_argument("ref", help="HTTPS Git URL, ARD slug namespace/catalog/resource or urn:air:... (legacy urn:ai:... accepted)")
     install.add_argument("--target", choices=sorted(TARGET_ROOTS), default="agents-project")
     install.add_argument("--dest", help="Exact destination directory")
     install.add_argument("--name", help="Install directory name override; must match SKILL.md name")
     install.add_argument("--force", action="store_true", help="Replace an existing destination")
+    install.add_argument("--ref", dest="git_ref", help="HTTPS Git branch, tag or commit (default HEAD)")
+    install.add_argument("--path", dest="git_path", help="Skill directory in the Git repository")
+    install.add_argument("--dry-run", action="store_true", help="Preview a Git install without changing the destination")
     add_json_argument(install)
     install.set_defaults(func=command_install)
 
